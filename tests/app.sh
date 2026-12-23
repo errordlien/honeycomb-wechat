@@ -22,12 +22,5 @@ for _ in $(seq 60); do
 done
 sleep 5
 docker exec $name wechat-probe || true
-docker logs $name 2>&1 | grep -vE 'cpufreq|\.lock: File exists' | head -40
-crashes() { docker exec $name sh -c 'ls /data/.xwechat/crashinfo/pending 2>/dev/null | wc -l'; }
-echo "crash reports: $(crashes)"; sleep 20; echo "20 s later: $(crashes)"
-docker top $name -eo pid,pcpu,etimes,args | cut -c1-200
-docker rm -f $name >/dev/null
-docker run -d --name $name --shm-size 1g --security-opt seccomp=unconfined -e VNC_PASSWORD=test-only honeycomb-wechat-app:test >/dev/null
-sleep 60; echo "without seccomp: $(crashes)"; sleep 20; echo "20 s later: $(crashes)"
-docker top $name -eo pid,pcpu,etimes,args | cut -c1-200
+docker logs $name 2>&1 | grep -vE 'cpufreq|crashinfo' | tail -20
 [ "${ok:-}" ]
