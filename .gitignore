@@ -2,3 +2,4 @@
 /config.yaml
 /registration.yaml
 *.db*
+__pycache__/
