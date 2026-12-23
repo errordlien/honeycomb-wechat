@@ -1,0 +1,98 @@
+// Package connector is the bridgev2 network connector for WeChat.
+package connector
+
+import (
+	"context"
+	"fmt"
+
+	up "go.mau.fi/util/configupgrade"
+	"go.mau.fi/util/l10n"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+
+	"github.com/errordlien/honeycomb-wechat/pkg/wechat"
+)
+
+const loginFlowQR = "qr"
+
+// Connector links bridgev2 to a WeChat backend.
+type Connector struct {
+	Bridge  *bridgev2.Bridge
+	Config  Config
+	Backend wechat.Backend
+}
+
+var _ bridgev2.NetworkConnector = (*Connector)(nil)
+
+func (c *Connector) Init(bridge *bridgev2.Bridge) { c.Bridge = bridge }
+
+func (c *Connector) Start(context.Context) error { return nil }
+
+func (c *Connector) GetName() bridgev2.BridgeName {
+	return bridgev2.BridgeName{
+		DisplayName:      "WeChat",
+		NetworkURL:       "https://www.wechat.com",
+		NetworkID:        "wechat",
+		BeeperBridgeType: "github.com/errordlien/honeycomb-wechat",
+		DefaultPort:      29318,
+	}
+}
+
+func (c *Connector) GetDBMetaTypes() database.MetaTypes {
+	return database.MetaTypes{
+		Message: func() any { return &MessageMetadata{} },
+	}
+}
+
+// MessageMetadata is what the bridge remembers about a message.
+type MessageMetadata struct {
+	// CaptionID is the text that was sent straight after a file as its caption.
+	CaptionID networkid.MessageID `json:"caption_id,omitempty"`
+}
+
+func (c *Connector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
+	return &bridgev2.NetworkGeneralCapabilities{
+		Provisioning: bridgev2.ProvisioningCapabilities{
+			ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
+				CreateDM:    true,
+				ContactList: true,
+			},
+		},
+	}
+}
+
+func (c *Connector) GetBridgeInfoVersion() (info, capabilities int) { return 1, 1 }
+
+func (c *Connector) GetConfig() (example string, data any, upgrader up.Upgrader) {
+	return exampleConfig, &c.Config, up.SimpleUpgrader(upgradeConfig)
+}
+
+func (c *Connector) LoadUserLogin(_ context.Context, login *bridgev2.UserLogin) error {
+	wc, err := c.Backend.Open(string(login.ID))
+	if err != nil {
+		return fmt.Errorf("failed to open WeChat account: %w", err)
+	}
+	login.Client = newClient(c, login, wc)
+	return nil
+}
+
+func (c *Connector) GetLoginFlows() []bridgev2.LoginFlow {
+	return []bridgev2.LoginFlow{{
+		ID:          loginFlowQR,
+		Name:        l10n.Unlocalized("QR code"),
+		Description: l10n.Unlocalized("Scan a QR code with WeChat on your phone"),
+	}}
+}
+
+func (c *Connector) CreateLogin(_ context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
+	if flowID != loginFlowQR {
+		return nil, fmt.Errorf("unknown login flow %q", flowID)
+	}
+	return &qrLogin{connector: c, user: user}, nil
+}
+
+// ValidateUserID stops the bridge from making ghosts out of group IDs.
+func (c *Connector) ValidateUserID(id networkid.UserID) bool {
+	return id != "" && !wechat.IsGroup(string(id))
+}
