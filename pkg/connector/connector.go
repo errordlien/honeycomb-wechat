@@ -21,7 +21,7 @@ const loginFlowQR = "qr"
 type Connector struct {
 	Bridge *bridgev2.Bridge
 	Config Config
-	// Backend is started by Start unless it's already set, as tests do.
+	// Backend is made by StartBackend, or set by tests.
 	Backend wechat.Backend
 
 	stop func()
@@ -34,7 +34,11 @@ var (
 
 func (c *Connector) Init(bridge *bridgev2.Bridge) { c.Bridge = bridge }
 
-func (c *Connector) Start(ctx context.Context) error {
+func (c *Connector) Start(ctx context.Context) error { return c.StartBackend(ctx) }
+
+// StartBackend runs agent-wechat. The program calls it before the bridge
+// starts, because bridgev2 reports itself as ready before it calls Start.
+func (c *Connector) StartBackend(ctx context.Context) error {
 	if c.Backend != nil {
 		return nil
 	}

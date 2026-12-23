@@ -12,7 +12,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "== The example config"
 mkdir -m 777 "$dir/out"
-docker run --rm -v "$dir/out:/out" --entrypoint /usr/bin/honeycomb-wechat "$image" -e -c /out/example.yaml
+docker run --rm --user "$(id -u)" -v "$dir/out:/out" --entrypoint /usr/bin/honeycomb-wechat "$image" -e -c /out/example.yaml
 grep -q 'binary: wx' "$dir/out/example.yaml" || fail "no agent_wechat section"
 
 echo "== The version matches"

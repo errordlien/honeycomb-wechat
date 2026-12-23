@@ -90,7 +90,9 @@ func (c *Client) handleConnection(err error) {
 	case err == nil:
 		c.setLoggedIn(true)
 		c.login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
-		go c.catchUp()
+		// Not in the background: a live message bridged first would hide the
+		// ones missed before it.
+		c.catchUp()
 	case errors.Is(err, wechat.ErrLoggedOut):
 		c.setLoggedIn(false)
 		c.login.BridgeState.Send(status.BridgeState{

@@ -108,7 +108,22 @@ func (b *Backend) removeUnfinished() {
 		return
 	}
 	for _, entry := range entries {
+		b.awaitSession(entry.Name())
 		b.discard(entry.Name())
+	}
+}
+
+// awaitSession gives the daemon time to load a session after a start. Before
+// that, one that's still open looks signed out.
+func (b *Backend) awaitSession(account string) {
+	ctx, cancel := context.WithTimeout(context.Background(), signedOutGrace)
+	defer cancel()
+	for {
+		var info accountInfo
+		err := b.api.get(ctx, path("accounts", account), nil, &info)
+		if isStatus(err, http.StatusNotFound) || info.Authenticated || wait(ctx, time.Second) != nil {
+			return
+		}
 	}
 }
 
