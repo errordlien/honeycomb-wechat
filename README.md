@@ -24,21 +24,22 @@ WeChat has no official way for other apps to read and send your personal chats, 
 
 ## Reporting what WeChat exposes
 
-Before the connection can be written, someone has to look inside a signed-in WeChat window. This runs WeChat in a container and prints an outline of the window, with every name and message masked.
+Before the connection can be written, someone has to look inside a signed-in WeChat window. This runs WeChat in a container and prints an outline of the window, with names and messages masked. Only their length and punctuation, and the names of WeChat's own buttons, stay readable.
 
 ```sh
 docker build -t honeycomb-wechat-app "https://github.com/errordlien/honeycomb-wechat.git#main:app"
-docker run -d --name wechat-app --shm-size 1g -p 6080:6080 -v wechat-app:/data \
-  -e VNC_PASSWORD='at least 8 characters' honeycomb-wechat-app
+PASSWORD=$(openssl rand -base64 6); echo "Password: $PASSWORD"
+docker run -d --name wechat-app --shm-size 1g -p YOUR-SERVER-IP:6080:6080 \
+  -v wechat-app:/data -e VNC_PASSWORD="$PASSWORD" honeycomb-wechat-app
 ```
 
-Open `http://your-server:6080/vnc.html`, sign in to WeChat by QR code, and open a chat. Then run:
+Put in your server's address on your home network. Then open `http://YOUR-SERVER-IP:6080/vnc.html`, sign in to WeChat by QR code, and open a chat. Then run:
 
 ```sh
 docker exec wechat-app wechat-probe
 ```
 
-Whoever opens that page with the password can use your WeChat, and the page isn't encrypted, so keep port 6080 on your home network. VNC checks only the first 8 characters of the password.
+Whoever opens that page with the password can use your WeChat, and the page isn't encrypted, so never use an address that the internet can reach.
 
 Mini programs and articles don't open in the container. They need Docker's system call filter turned off, and the bridge doesn't use them.
 

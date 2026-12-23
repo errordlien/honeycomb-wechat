@@ -1,9 +1,9 @@
 #!/usr/bin/python3
 """Prints what software can read in the WeChat window.
 
-Every name is masked, so the output is safe to share: letters become x, Chinese
-characters become 字 and digits become 0. Only WeChat's own button and list
-names are shown as they are. It never clicks or types anything.
+Names and messages are masked, so the output is safe to share: letters become
+x, Chinese characters become 字 and digits become 0. What's left is their length
+and punctuation, and the names of WeChat's own buttons. It never clicks or types anything.
 """
 
 import os
@@ -43,8 +43,13 @@ def mask_char(c):
     return "?"
 
 
-def mask(text):
-    lines = (line if line in OWN else "".join(map(mask_char, line)) for line in text.split("\n"))
+def mask(text, role):
+    # A person can be called Phone and a message can say OK, so lists of chats
+    # and messages keep only WeChat's own [Photo] style labels.
+    def own(line):
+        return line in OWN and (role != "list item" or line.startswith("["))
+
+    lines = (line if own(line) else "".join(map(mask_char, line)) for line in text.split("\n"))
     return "\n".join(lines)
 
 
@@ -68,7 +73,7 @@ def walk(node, depth, seen):
         pass
     # Empty containers only make the outline longer.
     if name or role not in ("filler", "panel", "layered pane"):
-        print(f"{'  ' * depth}[{role}] {mask(name)!r} {' '.join(details)}")
+        print(f"{'  ' * depth}[{role}] {mask(name, role)!r} {' '.join(details)}")
         depth += 1
     for i in range(node.get_child_count()):
         try:
@@ -82,12 +87,16 @@ def main():
     desktop = Atspi.get_desktop(0)
     found = False
     for i in range(desktop.get_child_count()):
-        app = desktop.get_child_at_index(i)
-        if app is None or "wechat" not in (app.get_name() or "").lower():
+        try:
+            app = desktop.get_child_at_index(i)
+            if app is None or "wechat" not in (app.get_name() or "").lower():
+                continue
+            seen = {"nodes": 0, "roles": {}}
+            walk(app, 0, seen)
+        except GLib.Error as err:
+            print(f"(an app went away while being read: {err.message})")
             continue
         found = True
-        seen = {"nodes": 0, "roles": {}}
-        walk(app, 0, seen)
         print(f"{seen['nodes']} parts: {seen['roles']}")
     if not found:
         sys.exit("WeChat isn't on the accessibility bus yet.")

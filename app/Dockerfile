@@ -6,7 +6,7 @@ FROM debian:trixie-slim
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       at-spi2-core ca-certificates curl dbus dbus-x11 fonts-noto-cjk fonts-noto-color-emoji \
-      gir1.2-atspi-2.0 novnc openbox python3-gi tini websockify x11-utils x11vnc xvfb \
+      gir1.2-atspi-2.0 novnc openbox procps python3-gi tini websockify x11-utils x11vnc xvfb \
       libasound2t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libatomic1 libcairo2 libcups2t64 libdbus-1-3 libdrm2 \
       libegl1 libfontconfig1 libfreetype6 libgbm1 libgl1 libglib2.0-0t64 libgtk-3-0t64 \
       libnspr4 libnss3 libpango-1.0-0 libpulse0 libsm6 libice6 libtiff6 libx11-xcb1 \
