@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	"maunium.net/go/mautrix/bridgev2"
@@ -38,6 +39,7 @@ var (
 	_ bridgev2.BackfillingNetworkAPI         = (*Client)(nil)
 	_ bridgev2.RedactionHandlingNetworkAPI   = (*Client)(nil)
 	_ bridgev2.ReadReceiptHandlingNetworkAPI = (*Client)(nil)
+	_ bridgev2.TypingHandlingNetworkAPI      = (*Client)(nil)
 	_ bridgev2.IdentifierResolvingNetworkAPI = (*Client)(nil)
 	_ bridgev2.ContactListingNetworkAPI      = (*Client)(nil)
 )
@@ -88,7 +90,9 @@ func (c *Client) handleConnection(err error) {
 	case err == nil:
 		c.setLoggedIn(true)
 		c.login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
-		go c.catchUp()
+		// Not in the background: a live message bridged first would hide the
+		// ones missed before it.
+		c.catchUp()
 	case errors.Is(err, wechat.ErrLoggedOut):
 		c.setLoggedIn(false)
 		c.login.BridgeState.Send(status.BridgeState{
@@ -278,8 +282,11 @@ func (c *Client) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bri
 	if err != nil {
 		return nil, err
 	}
+	// Everyone missing from a full list is taken out of the room, so a list
+	// that hasn't loaded, or is for a group the person has left, isn't one.
+	complete := slices.ContainsFunc(group.Members, func(m wechat.GroupMember) bool { return m.ID == string(c.login.ID) })
 	members := &bridgev2.ChatMemberList{
-		IsFull:           true,
+		IsFull:           complete,
 		TotalMemberCount: len(group.Members),
 		MemberMap:        make(bridgev2.ChatMemberMap, len(group.Members)),
 	}

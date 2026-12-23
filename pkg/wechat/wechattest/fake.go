@@ -190,15 +190,33 @@ func (f *Fake) SendText(_ context.Context, chatID string, msg wechat.OutgoingTex
 	f.mu.Lock()
 	err := f.textErr
 	f.mu.Unlock()
-	return f.send(fmt.Sprintf("text %s %q reply=%s", chatID, msg.Text, msg.ReplyTo), err)
+	call := fmt.Sprintf("text %s %q reply=%s", chatID, msg.Text, msg.ReplyTo)
+	if len(msg.Mentions) > 0 {
+		call += fmt.Sprintf(" mentions=%s", msg.Mentions)
+	}
+	return f.send(call, err)
 }
 
 func (f *Fake) SendMedia(_ context.Context, chatID string, msg wechat.OutgoingMedia) (*wechat.Sent, error) {
-	return f.send(fmt.Sprintf("%s %s %s %d bytes", msg.Kind, chatID, msg.FileName, len(msg.Data)), nil)
+	call := fmt.Sprintf("%s %s %s %d bytes", msg.Kind, chatID, msg.FileName, len(msg.Data))
+	quoted := msg.ReplyTo != "" && msg.Kind != wechat.KindFile
+	if quoted {
+		call += " reply=" + msg.ReplyTo
+	}
+	sent, err := f.send(call, nil)
+	if sent != nil {
+		sent.Quoted = quoted
+	}
+	return sent, err
 }
 
 func (f *Fake) Recall(_ context.Context, chatID, messageID string) error {
 	f.Calls <- fmt.Sprintf("recall %s %s", chatID, messageID)
+	return nil
+}
+
+func (f *Fake) Typing(_ context.Context, chatID string, typing bool) error {
+	f.Calls <- fmt.Sprintf("typing %s %t", chatID, typing)
 	return nil
 }
 

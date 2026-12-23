@@ -1,0 +1,7 @@
+.git
+.github
+tests
+/wechat
+/config.yaml
+/registration.yaml
+*.db*

@@ -11,8 +11,6 @@ import (
 )
 
 var (
-	// ErrNoBackend is returned while no way into WeChat is configured.
-	ErrNoBackend = errors.New("this build has no connection to WeChat yet")
 	// ErrLoggedOut means WeChat ended the session and a new QR login is needed.
 	ErrLoggedOut = errors.New("WeChat ended this session")
 	// ErrLoginExpired means the QR code or the approval on the phone timed out.
@@ -78,6 +76,8 @@ type Client interface {
 	SendMedia(ctx context.Context, chatID string, msg OutgoingMedia) (*Sent, error)
 	// Recall takes back one of the account's own messages.
 	Recall(ctx context.Context, chatID, messageID string) error
+	// Typing shows or hides "typing" in a one-to-one chat. Groups have none.
+	Typing(ctx context.Context, chatID string, typing bool) error
 	// MarkRead marks everything in the chat up to a time as read.
 	MarkRead(ctx context.Context, chatID string, upTo time.Time) error
 
@@ -177,12 +177,17 @@ type Message struct {
 	// QuotedText is the quoted message as WeChat sent it, for when the bridge
 	// never saw the original.
 	QuotedText string
+	// MentionsMe is true if the message names the account's owner, or everyone.
+	MentionsMe bool
 
 	FileName string
-	// Duration is set for voice and video.
+	// Duration is set for voice and video, if WeChat says it.
 	Duration time.Duration
 	Link     *Link
 	Location *Location
+
+	// Ref is the backend's own handle for the message, for Download.
+	Ref string
 }
 
 type Link struct {
@@ -201,11 +206,15 @@ type File struct {
 	Data          []byte
 	MIME          string
 	Width, Height int
+	// Duration is set if the backend knows it better than the message.
+	Duration time.Duration
 }
 
 type OutgoingText struct {
 	Text    string
 	ReplyTo string
+	// Mentions are the IDs of group members to notify.
+	Mentions []string
 }
 
 type OutgoingMedia struct {
@@ -216,12 +225,16 @@ type OutgoingMedia struct {
 	Duration time.Duration
 	Width    int
 	Height   int
+	// ReplyTo is left out for kinds that can't quote. Sent.Quoted tells.
+	ReplyTo string
 }
 
 // Sent is a message WeChat accepted.
 type Sent struct {
 	ID   string
 	Time time.Time
+	// Quoted is true if a file went out with its ReplyTo.
+	Quoted bool
 }
 
 // Event is one of the *Event types below, or *Message.
@@ -264,12 +277,9 @@ func IsGroup(chatID string) bool {
 	return strings.HasSuffix(chatID, "@chatroom") || strings.HasSuffix(chatID, "@im.chatroom")
 }
 
+// TeamID is WeChat itself. Lines that nobody sent come from it.
+const TeamID = "weixin"
+
 // IsOfficialAccount reports whether an ID is a company's or publisher's
 // account, which mostly sends articles.
 func IsOfficialAccount(id string) bool { return strings.HasPrefix(id, "gh_") }
-
-// Unavailable is the Backend of a build that can't reach WeChat.
-type Unavailable struct{}
-
-func (Unavailable) StartLogin(context.Context) (Login, error) { return nil, ErrNoBackend }
-func (Unavailable) Open(string) (Client, error)               { return nil, ErrNoBackend }

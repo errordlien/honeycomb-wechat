@@ -254,6 +254,52 @@ func TestBridge(t *testing.T) {
 		e.message(t, room, "lunch?")
 	})
 
+	t.Run("group mentions, typing and WeChat's own lines", func(t *testing.T) {
+		room := e.room(t, "@wechat_wxid__bob:test.local")
+		e.send(t, room, &event.MessageEventContent{MsgType: event.MsgText, Body: "Bob: noon", Mentions: &event.Mentions{UserIDs: []id.UserID{"@wechat_wxid__bob:test.local"}}})
+		e.call(t, `text 123@chatroom "Bob: noon" reply= mentions=[wxid_bob]`)
+
+		fake.Emit(&wechat.Message{ID: "31", ChatID: groupID, SenderID: bob.ID, Time: time.Now(), Kind: wechat.KindText, Text: "@Me ok", MentionsMe: true})
+		if m := e.message(t, room, "@Me ok").Content.AsMessage().Mentions; m == nil || !m.Has(user.UserID) {
+			t.Errorf("mentions are %+v", m)
+		}
+		fake.Emit(&wechat.Message{ID: "32", ChatID: groupID, SenderID: wechat.TeamID, Time: time.Now(), Kind: wechat.KindNotice, Text: "Alice joined"})
+		if evt := e.message(t, room, "Alice joined"); evt.Content.AsMessage().MsgType != event.MsgNotice {
+			t.Errorf("WeChat's line is a %s", evt.Content.AsMessage().MsgType)
+		}
+
+		_, err := user.UserTyping(t.Context(), dm, true, 10*time.Second)
+		must(t, err)
+		e.call(t, "typing wxid_Alice true")
+		_, err = user.UserTyping(t.Context(), dm, false, 0)
+		must(t, err)
+		e.call(t, "typing wxid_Alice false")
+	})
+
+	t.Run("a picture can answer a message", func(t *testing.T) {
+		up, err := user.UploadBytes(t.Context(), []byte("png-bytes"), "image/png")
+		must(t, err)
+		e.send(t, dm, &event.MessageEventContent{MsgType: event.MsgImage, Body: "b.png", URL: up.ContentURI.CUString(), Info: &event.FileInfo{MimeType: "image/png"},
+			RelatesTo: (&event.RelatesTo{}).SetReplyTo(e.message(t, dm, "nice").ID)})
+		e.call(t, "image wxid_Alice b.png 9 bytes reply=11")
+	})
+
+	t.Run("a group whose members haven't loaded keeps the ones it has", func(t *testing.T) {
+		room := e.room(t, "@wechat_wxid__bob:test.local")
+		fake.AddGroup(&wechat.Group{ID: groupID, Name: "Late lunch"})
+		fake.Emit(&wechat.GroupEvent{GroupID: groupID})
+		e.eventually(t, "the new name", func() bool {
+			var name event.RoomNameEventContent
+			return user.StateEvent(t.Context(), room, event.StateRoomName, "", &name) == nil && name.Name == "Late lunch"
+		})
+		time.Sleep(500 * time.Millisecond)
+		members, err := user.JoinedMembers(t.Context(), room)
+		must(t, err)
+		if _, ok := members.Joined["@wechat_wxid__bob:test.local"]; !ok {
+			t.Error("Bob was taken out")
+		}
+	})
+
 	t.Run("adverts from official accounts stay out", func(t *testing.T) {
 		before := len(e.joined(t))
 		fake.Emit(&wechat.Message{ID: "40", ChatID: "gh_shop", SenderID: "gh_shop", Time: time.Now(), Kind: wechat.KindText, Text: "sale"})

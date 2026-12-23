@@ -3,9 +3,12 @@ module github.com/errordlien/honeycomb-wechat
 go 1.27.5
 
 require (
+	github.com/google/uuid v1.6.0
+	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/rs/zerolog v1.35.1
 	go.mau.fi/util v0.12.0
 	go.yaml.in/yaml/v3 v3.0.6
+	golang.org/x/image v0.49.0
 	maunium.net/go/mautrix v0.34.0
 )
 
@@ -32,6 +35,7 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
+	golang.org/x/xerrors v0.0.0-20200804184101-5ec99f83aff1 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	maunium.net/go/mauflag v1.0.0 // indirect

@@ -2,4 +2,4 @@
 /config.yaml
 /registration.yaml
 *.db*
-__pycache__/
+/wechat/
