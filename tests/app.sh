@@ -8,7 +8,8 @@ name=honeycomb-wechat-app-test
 trap 'docker rm -f $name $name-guard >/dev/null 2>&1 || true' EXIT
 
 docker build -q -t honeycomb-wechat-app:test app
-if ! timeout 20 docker run --name $name-guard honeycomb-wechat-app:test 2>&1 | grep -q 'Set VNC_PASSWORD'; then
+refusal=$(timeout 20 docker run --name $name-guard honeycomb-wechat-app:test 2>&1 || true)
+if ! grep -q 'Set VNC_PASSWORD' <<<"$refusal"; then
   echo "It didn't refuse to start without a password." >&2
   exit 1
 fi
