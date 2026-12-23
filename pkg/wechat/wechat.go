@@ -38,7 +38,9 @@ type Login interface {
 	// Next blocks until something changes and returns the new state. The first
 	// call returns a QR code. It returns ErrLoginExpired when time runs out.
 	Next(ctx context.Context) (LoginState, error)
-	// Cancel gives up. It may be called at any time, more than once.
+	// Cancel gives up. It may be called at any time, more than once. If the
+	// phone has already approved the login, it also ends the new session,
+	// unless Open has handed out a client for that account.
 	Cancel()
 }
 
@@ -56,9 +58,10 @@ type LoginState struct {
 // Client is one logged-in WeChat account.
 type Client interface {
 	// Connect starts receiving in the background. handler is called for one
-	// event at a time, in order, until Disconnect returns. Problems after
-	// Connect returns are reported as Connection events.
-	Connect(ctx context.Context, handler func(Event)) error
+	// event at a time, in order, until Disconnect returns. The client keeps
+	// trying by itself when it can't connect or loses the connection, and
+	// reports each change as a ConnectionEvent.
+	Connect(ctx context.Context, handler func(Event))
 	Disconnect()
 	// Logout ends the session on WeChat's side.
 	Logout(ctx context.Context) error
@@ -66,6 +69,8 @@ type Client interface {
 	Contact(ctx context.Context, id string) (*Contact, error)
 	Contacts(ctx context.Context) ([]*Contact, error)
 	Group(ctx context.Context, id string) (*Group, error)
+	// Chats lists chats with messages, the most recent first.
+	Chats(ctx context.Context) ([]Chat, error)
 	// Avatar downloads the picture that an Avatar field names.
 	Avatar(ctx context.Context, ref string) ([]byte, error)
 
@@ -78,9 +83,15 @@ type Client interface {
 
 	// Download fetches a message's media.
 	Download(ctx context.Context, msg *Message) (*File, error)
-	// History returns up to limit of the newest messages after a time (the
-	// zero time for no bound), oldest first.
-	History(ctx context.Context, chatID string, after time.Time, limit int) ([]*Message, error)
+	// History returns up to limit of the newest messages sent at or after a
+	// time (the zero time for no bound), oldest first.
+	History(ctx context.Context, chatID string, since time.Time, limit int) ([]*Message, error)
+}
+
+// Chat is an entry in the chat list.
+type Chat struct {
+	ID          string
+	LastMessage time.Time
 }
 
 // Contact is a person or official account.
@@ -91,15 +102,16 @@ type Contact struct {
 	Alias string
 	// Nickname is the name the person chose.
 	Nickname string
-	// Remark is the name the account's owner gave them.
+	// Remark is the name the account's owner gave them. It's private: other
+	// people on the server must never see it.
 	Remark string
 	// Avatar identifies the current picture, and changes when it does.
 	Avatar string
 }
 
-// Name is what to call the contact.
-func (c *Contact) Name() string {
-	for _, name := range []string{c.Remark, c.Nickname, c.Alias} {
+// PublicName is what to call the contact in front of everyone on the server.
+func (c *Contact) PublicName() string {
+	for _, name := range []string{c.Nickname, c.Alias} {
 		if name = strings.TrimSpace(name); name != "" {
 			return name
 		}

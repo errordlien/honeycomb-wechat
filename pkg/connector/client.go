@@ -31,9 +31,6 @@ type Client struct {
 
 	mu       sync.Mutex
 	loggedIn bool
-	// skipEchoes holds messages the bridge sent as part of another one, which
-	// must not come back as messages of their own.
-	skipEchoes map[networkid.MessageID]struct{}
 }
 
 var (
@@ -47,19 +44,16 @@ var (
 
 func newClient(c *Connector, login *bridgev2.UserLogin, wc wechat.Client) *Client {
 	return &Client{
-		connector:  c,
-		login:      login,
-		wechat:     wc,
-		loggedIn:   true,
-		skipEchoes: make(map[networkid.MessageID]struct{}),
+		connector: c,
+		login:     login,
+		wechat:    wc,
+		loggedIn:  true,
 	}
 }
 
 func (c *Client) Connect(ctx context.Context) {
 	c.login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
-	if err := c.wechat.Connect(ctx, c.handleEvent); err != nil {
-		c.handleConnection(err)
-	}
+	c.wechat.Connect(ctx, c.handleEvent)
 }
 
 func (c *Client) Disconnect() { c.wechat.Disconnect() }
@@ -94,6 +88,7 @@ func (c *Client) handleConnection(err error) {
 	case err == nil:
 		c.setLoggedIn(true)
 		c.login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
+		go c.catchUp()
 	case errors.Is(err, wechat.ErrLoggedOut):
 		c.setLoggedIn(false)
 		c.login.BridgeState.Send(status.BridgeState{
@@ -106,6 +101,37 @@ func (c *Client) handleConnection(err error) {
 		c.login.BridgeState.Send(status.BridgeState{
 			StateEvent: status.StateTransientDisconnect,
 			Message:    err.Error(),
+		})
+	}
+}
+
+// catchUp fetches what arrived while the bridge wasn't connected, and makes
+// rooms for the most recent chats.
+func (c *Client) catchUp() {
+	ctx := c.login.Log.WithContext(c.connector.Bridge.BackgroundCtx)
+	chats, err := c.wechat.Chats(ctx)
+	if err != nil {
+		c.login.Log.Err(err).Msg("Failed to list WeChat chats to catch up")
+		return
+	}
+	rooms := 0
+	for _, chat := range chats {
+		if c.ignoreChat(chat.ID) {
+			continue
+		}
+		rooms++
+		c.login.QueueRemoteEvent(&simplevent.ChatResync{
+			EventMeta: simplevent.EventMeta{
+				Type:         bridgev2.RemoteEventChatResync,
+				PortalKey:    c.portalKey(chat.ID),
+				CreatePortal: rooms <= c.connector.Config.InitialChats,
+			},
+			GetChatInfoFunc: c.GetChatInfo,
+			CheckNeedsBackfillFunc: func(_ context.Context, latest *database.Message) (bool, error) {
+				// Equal times count: two messages can share a second. Known
+				// messages are dropped by ID.
+				return latest == nil || !chat.LastMessage.Before(latest.Timestamp), nil
+			},
 		})
 	}
 }
@@ -192,6 +218,14 @@ func (c *Client) updateContact(contact *wechat.Contact) {
 	} else if ghost != nil {
 		ghost.UpdateInfo(ctx, c.userInfo(contact))
 	}
+	c.login.QueueRemoteEvent(&simplevent.ChatInfoChange{
+		EventMeta: simplevent.EventMeta{
+			Type:         bridgev2.RemoteEventChatInfoChange,
+			PortalKey:    c.portalKey(contact.ID),
+			OnlyExisting: true,
+		},
+		ChatInfoChange: &bridgev2.ChatInfoChange{ChatInfo: &bridgev2.ChatInfo{Name: roomName(contact)}},
+	})
 }
 
 func (c *Client) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridgev2.UserInfo, error) {
@@ -202,8 +236,17 @@ func (c *Client) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*bridg
 	return c.userInfo(contact), nil
 }
 
+// roomName is the name of a one-to-one room. A private remark goes here and
+// not on the contact's profile, because everyone on the server shares that.
+func roomName(contact *wechat.Contact) *string {
+	if contact.Remark == "" {
+		return bridgev2.DefaultChatName
+	}
+	return &contact.Remark
+}
+
 func (c *Client) userInfo(contact *wechat.Contact) *bridgev2.UserInfo {
-	name := contact.Name()
+	name := contact.PublicName()
 	isBot := wechat.IsOfficialAccount(contact.ID)
 	info := &bridgev2.UserInfo{Name: &name, IsBot: &isBot, Avatar: c.avatar(contact.Avatar)}
 	if contact.Alias != "" {
@@ -225,7 +268,11 @@ func (c *Client) avatar(ref string) *bridgev2.Avatar {
 func (c *Client) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
 	chatID := string(portal.ID)
 	if !wechat.IsGroup(chatID) {
-		return c.dmInfo(chatID), nil
+		contact, err := c.wechat.Contact(ctx, chatID)
+		if err != nil {
+			return nil, err
+		}
+		return c.dmInfo(contact), nil
 	}
 	group, err := c.wechat.Group(ctx, chatID)
 	if err != nil {
@@ -261,10 +308,12 @@ func (c *Client) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bri
 	}, nil
 }
 
-func (c *Client) dmInfo(userID string) *bridgev2.ChatInfo {
+func (c *Client) dmInfo(contact *wechat.Contact) *bridgev2.ChatInfo {
+	userID := contact.ID
 	kind := database.RoomTypeDM
 	self := string(c.login.ID)
 	return &bridgev2.ChatInfo{
+		Name: roomName(contact),
 		Members: &bridgev2.ChatMemberList{
 			IsFull:           true,
 			OtherUserID:      networkid.UserID(userID),
@@ -305,9 +354,15 @@ func (c *Client) ResolveIdentifier(ctx context.Context, identifier string, _ boo
 	for _, contact := range contacts {
 		if wechat.IsGroup(contact.ID) {
 			continue
-		} else if contact.ID == identifier || (contact.Alias != "" && contact.Alias == identifier) {
+		}
+		isID := contact.ID == identifier || (contact.Alias != "" && contact.Alias == identifier)
+		if !isID && contact.Remark != identifier && contact.Nickname != identifier {
+			continue
+		} else if c.ignoreChat(contact.ID) {
+			return nil, errors.New("this bridge has official accounts turned off")
+		} else if isID {
 			return c.resolved(contact), nil
-		} else if contact.Name() == identifier || contact.Nickname == identifier {
+		} else {
 			byName = append(byName, contact)
 		}
 	}
@@ -325,7 +380,7 @@ func (c *Client) resolved(contact *wechat.Contact) *bridgev2.ResolveIdentifierRe
 		UserInfo: c.userInfo(contact),
 		Chat: &bridgev2.CreateChatResponse{
 			PortalKey:  c.portalKey(contact.ID),
-			PortalInfo: c.dmInfo(contact.ID),
+			PortalInfo: c.dmInfo(contact),
 		},
 	}
 }

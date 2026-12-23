@@ -39,7 +39,17 @@ func (c *Connector) GetName() bridgev2.BridgeName {
 	}
 }
 
-func (c *Connector) GetDBMetaTypes() database.MetaTypes { return database.MetaTypes{} }
+func (c *Connector) GetDBMetaTypes() database.MetaTypes {
+	return database.MetaTypes{
+		Message: func() any { return &MessageMetadata{} },
+	}
+}
+
+// MessageMetadata is what the bridge remembers about a message.
+type MessageMetadata struct {
+	// CaptionID is the text that was sent straight after a file as its caption.
+	CaptionID networkid.MessageID `json:"caption_id,omitempty"`
+}
 
 func (c *Connector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 	return &bridgev2.NetworkGeneralCapabilities{

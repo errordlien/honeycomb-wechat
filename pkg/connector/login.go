@@ -71,6 +71,11 @@ func (l *qrLogin) Cancel() {
 
 func (l *qrLogin) next(ctx context.Context, session wechat.Login) (*bridgev2.LoginStep, error) {
 	state, err := session.Next(ctx)
+	if err != nil {
+		// Whoever is waiting has gone or been told it failed, so an approval
+		// from the phone after this would sign in a session nobody owns.
+		session.Cancel()
+	}
 	if errors.Is(err, wechat.ErrLoginExpired) {
 		return nil, bridgev2.ErrLoginTimedOut
 	} else if err != nil {
@@ -78,7 +83,11 @@ func (l *qrLogin) next(ctx context.Context, session wechat.Login) (*bridgev2.Log
 	}
 	switch {
 	case state.Account != nil:
-		return l.finish(ctx, state.Account)
+		step, err := l.finish(ctx, state.Account)
+		if err != nil {
+			session.Cancel()
+		}
+		return step, err
 	case state.Scanned:
 		return &bridgev2.LoginStep{
 			Type:         bridgev2.LoginStepTypeDisplayAndWait,
@@ -105,9 +114,9 @@ func (l *qrLogin) next(ctx context.Context, session wechat.Login) (*bridgev2.Log
 func (l *qrLogin) finish(ctx context.Context, account *wechat.Contact) (*bridgev2.LoginStep, error) {
 	login, err := l.user.NewLogin(ctx, &database.UserLogin{
 		ID:         networkid.UserLoginID(account.ID),
-		RemoteName: account.Name(),
+		RemoteName: account.PublicName(),
 		RemoteProfile: status.RemoteProfile{
-			Name:     account.Name(),
+			Name:     account.PublicName(),
 			Username: account.Alias,
 		},
 	}, nil)
@@ -118,7 +127,7 @@ func (l *qrLogin) finish(ctx context.Context, account *wechat.Contact) (*bridgev
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeComplete,
 		StepID:       stepComplete,
-		Instructions: l10n.Unlocalized("Logged in to WeChat as " + account.Name()),
+		Instructions: l10n.Unlocalized("Logged in to WeChat as " + account.PublicName()),
 		CompleteParams: &bridgev2.LoginCompleteParams{
 			UserLoginID: login.ID,
 			UserLogin:   login,

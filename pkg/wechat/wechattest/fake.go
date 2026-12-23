@@ -29,6 +29,7 @@ type Fake struct {
 	history  []*wechat.Message
 	nextID   int
 	sendErr  error
+	textErr  error
 }
 
 func New(self *wechat.Contact) *Fake {
@@ -54,6 +55,9 @@ func (f *Fake) AddHistory(m ...*wechat.Message) {
 
 // FailSends makes sends fail with err, or work again with nil.
 func (f *Fake) FailSends(err error) { f.locked(func() { f.sendErr = err }) }
+
+// FailTexts is FailSends for text alone.
+func (f *Fake) FailTexts(err error) { f.locked(func() { f.textErr = err }) }
 
 func (f *Fake) locked(do func()) {
 	f.mu.Lock()
@@ -94,7 +98,12 @@ func (l *login) Next(ctx context.Context) (wechat.LoginState, error) {
 	}
 }
 
-func (l *login) Cancel() { l.cancel() }
+func (l *login) Cancel() {
+	if l.ctx.Err() == nil {
+		l.f.Calls <- "cancel login"
+	}
+	l.cancel()
+}
 
 func (f *Fake) Open(accountID string) (wechat.Client, error) {
 	if accountID != f.Self.ID {
@@ -103,10 +112,26 @@ func (f *Fake) Open(accountID string) (wechat.Client, error) {
 	return f, nil
 }
 
-func (f *Fake) Connect(_ context.Context, handler func(wechat.Event)) error {
+func (f *Fake) Connect(_ context.Context, handler func(wechat.Event)) {
 	f.locked(func() { f.handler = handler })
 	handler(&wechat.ConnectionEvent{})
-	return nil
+}
+
+// Chats lists the chats that have history.
+func (f *Fake) Chats(context.Context) ([]wechat.Chat, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []wechat.Chat
+	for _, m := range f.history {
+		i := slices.IndexFunc(out, func(c wechat.Chat) bool { return c.ID == m.ChatID })
+		if i < 0 {
+			out = append(out, wechat.Chat{ID: m.ChatID, LastMessage: m.Time})
+		} else if m.Time.After(out[i].LastMessage) {
+			out[i].LastMessage = m.Time
+		}
+	}
+	slices.SortFunc(out, func(a, b wechat.Chat) int { return b.LastMessage.Compare(a.LastMessage) })
+	return out, nil
 }
 
 func (f *Fake) Disconnect() { f.locked(func() { f.handler = nil }) }
@@ -150,23 +175,26 @@ func (f *Fake) Avatar(context.Context, string) ([]byte, error) {
 	return nil, errors.New("no avatar")
 }
 
-func (f *Fake) send(call string) (*wechat.Sent, error) {
+func (f *Fake) send(call string, err error) (*wechat.Sent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Calls <- call
-	if f.sendErr != nil {
-		return nil, f.sendErr
+	if err = errors.Join(err, f.sendErr); err != nil {
+		return nil, err
 	}
 	f.nextID++
 	return &wechat.Sent{ID: fmt.Sprint(f.nextID), Time: time.Now()}, nil
 }
 
 func (f *Fake) SendText(_ context.Context, chatID string, msg wechat.OutgoingText) (*wechat.Sent, error) {
-	return f.send(fmt.Sprintf("text %s %q reply=%s", chatID, msg.Text, msg.ReplyTo))
+	f.mu.Lock()
+	err := f.textErr
+	f.mu.Unlock()
+	return f.send(fmt.Sprintf("text %s %q reply=%s", chatID, msg.Text, msg.ReplyTo), err)
 }
 
 func (f *Fake) SendMedia(_ context.Context, chatID string, msg wechat.OutgoingMedia) (*wechat.Sent, error) {
-	return f.send(fmt.Sprintf("%s %s %s %d bytes", msg.Kind, chatID, msg.FileName, len(msg.Data)))
+	return f.send(fmt.Sprintf("%s %s %s %d bytes", msg.Kind, chatID, msg.FileName, len(msg.Data)), nil)
 }
 
 func (f *Fake) Recall(_ context.Context, chatID, messageID string) error {
@@ -188,12 +216,12 @@ func (f *Fake) Download(_ context.Context, msg *wechat.Message) (*wechat.File, e
 	return nil, wechat.ErrMediaGone
 }
 
-func (f *Fake) History(_ context.Context, chatID string, after time.Time, limit int) ([]*wechat.Message, error) {
+func (f *Fake) History(_ context.Context, chatID string, since time.Time, limit int) ([]*wechat.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []*wechat.Message
 	for _, m := range f.history {
-		if m.ChatID == chatID && m.Time.After(after) {
+		if m.ChatID == chatID && !m.Time.Before(since) {
 			out = append(out, m)
 		}
 	}

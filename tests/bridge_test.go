@@ -11,6 +11,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -66,6 +67,7 @@ func TestBridge(t *testing.T) {
 	register(t, "sam")
 	startBridge(t, fake)
 	e := &env{t, fake, user}
+	e.cancelledLogin()
 	e.login()
 
 	var dm id.RoomID
@@ -77,6 +79,16 @@ func TestBridge(t *testing.T) {
 		e.message(t, dm, "hello <b>")
 		if got := e.bodies(t, dm); strings.Join(got, "|") != "old one|old reply|hello <b>" {
 			t.Fatalf("room has %q", got)
+		}
+		var name event.RoomNameEventContent
+		must(t, user.StateEvent(t.Context(), dm, event.StateRoomName, "", &name))
+		if name.Name != "Alice from work" {
+			t.Errorf("room is called %q", name.Name)
+		}
+		profile, err := user.GetDisplayName(t.Context(), "@wechat_wxid___alice:test.local")
+		must(t, err)
+		if profile.DisplayName != "Alice" {
+			t.Errorf("a private remark leaked into the shared name %q", profile.DisplayName)
 		}
 		if evt := e.message(t, dm, "old reply"); evt.Sender != user.UserID {
 			t.Errorf("own message shown as %s", evt.Sender)
@@ -114,6 +126,49 @@ func TestBridge(t *testing.T) {
 		e.message(t, dm, "nice")
 		if n := e.count(t, dm, "echo"); n != 0 {
 			t.Fatalf("%d echoes came back", n)
+		}
+	})
+
+	t.Run("deleting it takes back both", func(t *testing.T) {
+		_, err := user.RedactEvent(t.Context(), dm, e.message(t, dm, "look").ID)
+		must(t, err)
+		e.call(t, "recall wxid_Alice 7002")
+		e.call(t, "recall wxid_Alice 7003")
+	})
+
+	t.Run("a picture whose caption fails still counts as sent", func(t *testing.T) {
+		up, err := user.UploadBytes(t.Context(), []byte("png-bytes"), "image/png")
+		must(t, err)
+		fake.FailTexts(fmt.Errorf("%w: timeout", wechat.ErrUncertain))
+		e.send(t, dm, &event.MessageEventContent{MsgType: event.MsgImage, Body: "half", FileName: "b.png", URL: up.ContentURI.CUString(), Info: &event.FileInfo{MimeType: "image/png"}})
+		e.call(t, "image wxid_Alice b.png 9 bytes")
+		e.call(t, `text wxid_Alice "half" reply=`)
+		e.messageContaining(t, dm, "didn't confirm the text")
+		fake.FailTexts(nil)
+		_, err = user.RedactEvent(t.Context(), dm, e.message(t, dm, "half").ID)
+		must(t, err)
+		e.call(t, "recall wxid_Alice 7004")
+	})
+
+	t.Run("text that's too long is refused", func(t *testing.T) {
+		e.send(t, dm, &event.MessageEventContent{MsgType: event.MsgText, Body: strings.Repeat("字", 2001)})
+		e.messageContaining(t, dm, "longer than 2000")
+		e.quiet(t)
+	})
+
+	t.Run("messages from while it was disconnected are caught up", func(t *testing.T) {
+		fake.Emit(&wechat.ConnectionEvent{Err: errors.New("network down")})
+		now := time.Now().Truncate(time.Second).Add(time.Second)
+		live := &wechat.Message{ID: "12", ChatID: alice.ID, SenderID: alice.ID, Time: now, Kind: wechat.KindText, Text: "before the drop"}
+		fake.Emit(live)
+		e.message(t, dm, "before the drop")
+		fake.AddHistory(live,
+			&wechat.Message{ID: "7003", ChatID: alice.ID, SenderID: me.ID, Time: now, Kind: wechat.KindText, Text: "echo"},
+			&wechat.Message{ID: "13", ChatID: alice.ID, SenderID: alice.ID, Time: now, Kind: wechat.KindText, Text: "same second"})
+		fake.Emit(&wechat.ConnectionEvent{})
+		e.message(t, dm, "same second")
+		if e.count(t, dm, "before the drop") != 1 || e.count(t, dm, "echo") != 0 {
+			t.Fatalf("catch-up repeated something: %q", e.bodies(t, dm))
 		}
 	})
 
@@ -274,6 +329,7 @@ func startBridge(t *testing.T, fake *wechattest.Fake) {
 		"database":      map[string]any{"type": "sqlite3-fk-wal", "uri": "file:" + filepath.Join(dir, "bridge.db") + "?_txlock=immediate"},
 		"bridge":        map[string]any{"permissions": map[string]any{"test.local": "user"}},
 		"provisioning":  map[string]any{"shared_secret": "test-provisioning-secret"},
+		"network":       map[string]any{"initial_chats": 20},
 		"double_puppet": map[string]any{"secrets": map[string]any{"test.local": "as_token:test-dp"}},
 		"backfill":      map[string]any{"enabled": true, "max_initial_messages": 50, "max_catchup_messages": 50},
 		"logging":       map[string]any{"min_level": "debug", "writers": []any{map[string]any{"type": "stdout", "format": "pretty"}}},
@@ -288,6 +344,17 @@ func startBridge(t *testing.T, fake *wechattest.Fake) {
 	m.Init()
 	m.Start()
 	t.Cleanup(m.Stop)
+}
+
+func (e *env) cancelledLogin() {
+	t := e.t
+	e.fake.States <- wechat.LoginState{QR: "http://weixin.qq.com/x/zero"}
+	var s struct {
+		LoginID string `json:"login_id"`
+	}
+	must(t, json.Unmarshal(e.provision(t, "POST", "login/start/qr", nil), &s))
+	e.provision(t, "POST", "login/cancel/"+s.LoginID, nil)
+	e.call(t, "cancel login")
 }
 
 // login goes through the same steps Honeycomb's login page does.

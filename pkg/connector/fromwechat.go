@@ -19,9 +19,6 @@ import (
 
 // convertLive converts a message that has just arrived.
 func (c *Client) convertLive(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg *wechat.Message) (*bridgev2.ConvertedMessage, error) {
-	if c.takeSkippedEcho(networkid.MessageID(msg.ID)) {
-		return nil, bridgev2.ErrIgnoringRemoteEvent
-	}
 	return c.convert(ctx, portal, intent, msg), nil
 }
 
@@ -203,17 +200,19 @@ func (c *Client) FetchMessages(ctx context.Context, params bridgev2.FetchMessage
 		// Homeservers can't insert messages before existing ones.
 		return resp, nil
 	}
-	var after time.Time
+	var since time.Time
 	if params.AnchorMessage != nil {
-		after = params.AnchorMessage.Timestamp
+		// WeChat's times are whole seconds, so more messages can share the
+		// last one's.
+		since = params.AnchorMessage.Timestamp.Truncate(time.Second)
 	}
-	messages, err := c.wechat.History(ctx, string(params.Portal.ID), after, params.Count)
+	messages, err := c.wechat.History(ctx, string(params.Portal.ID), since, params.Count)
 	if err != nil {
 		return nil, err
 	}
 	for _, msg := range messages {
 		id := networkid.MessageID(msg.ID)
-		if params.AnchorMessage != nil && id == params.AnchorMessage.ID {
+		if c.knowsMessage(ctx, id) {
 			continue
 		}
 		sender := c.sender(msg.SenderID)
