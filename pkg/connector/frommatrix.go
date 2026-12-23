@@ -137,9 +137,7 @@ func (c *Client) sendMedia(ctx context.Context, msg *bridgev2.MatrixMessage, rep
 		out.Duration = time.Duration(info.Duration) * time.Millisecond
 		out.Width, out.Height = info.Width, info.Height
 	}
-	if out.Kind != wechat.KindFile {
-		out.ReplyTo, replyTo = replyTo, ""
-	}
+	out.ReplyTo = replyTo
 	chatID := string(msg.Portal.ID)
 	sent, err := c.wechat.SendMedia(ctx, chatID, out)
 	if err != nil {
@@ -150,7 +148,10 @@ func (c *Client) sendMedia(ctx context.Context, msg *bridgev2.MatrixMessage, rep
 	if caption == "" {
 		return resp, nil
 	}
-	text, err := c.wechat.SendText(ctx, chatID, wechat.OutgoingText{Text: caption, ReplyTo: replyTo})
+	if sent.Quoted {
+		replyTo = ""
+	}
+	text, err := c.wechat.SendText(ctx, chatID, wechat.OutgoingText{Text: caption, ReplyTo: replyTo, Mentions: c.mentions(content)})
 	if err != nil {
 		// The file is out, so the message as a whole can't be called failed.
 		c.reportCaption(ctx, msg.Portal, err)

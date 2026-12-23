@@ -19,9 +19,11 @@ import (
 )
 
 const (
-	textTimeout = time.Minute
-	// mediaTimeout covers converting and uploading a large video.
-	mediaTimeout = 15 * time.Minute
+	// A file and its caption together must take less than 5 minutes. After
+	// that, bridgev2 stops holding back other events, and WeChat's copy of the
+	// message would be posted as a new one.
+	textTimeout  = time.Minute
+	mediaTimeout = 210 * time.Second
 
 	// maxInline is the largest picture or voice message. Larger ones go as
 	// files.
@@ -91,6 +93,9 @@ func (c *client) quote(ctx context.Context, chatID, messageID string) (map[strin
 }
 
 func (c *client) SendText(ctx context.Context, chatID string, msg wechat.OutgoingText) (*wechat.Sent, error) {
+	// The person giving up can't undo a send that has started.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), textTimeout)
+	defer cancel()
 	body := map[string]any{"kind": "text", "threadId": chatID, "text": msg.Text}
 	if msg.ReplyTo != "" {
 		quote, err := c.quote(ctx, chatID, msg.ReplyTo)
@@ -102,15 +107,37 @@ func (c *client) SendText(ctx context.Context, chatID string, msg wechat.Outgoin
 	if len(msg.Mentions) > 0 && wechat.IsGroup(chatID) {
 		body["mentions"] = map[string]any{"userIds": msg.Mentions}
 	}
-	return c.send(ctx, body, "sends", textTimeout)
+	return c.send(ctx, body, "sends")
 }
 
 func (c *client) SendMedia(ctx context.Context, chatID string, msg wechat.OutgoingMedia) (*wechat.Sent, error) {
-	kind := mediaKind(&msg)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mediaTimeout)
+	defer cancel()
 	source, err := c.upload(ctx, &msg)
 	if err != nil {
 		return nil, err
 	}
+	sent, err := c.sendUpload(ctx, chatID, source, &msg)
+	if !errors.Is(err, wechat.ErrUncertain) {
+		c.release(ctx, source)
+	}
+	return sent, err
+}
+
+// release deletes an upload, which the daemon would otherwise keep.
+func (c *client) release(ctx context.Context, source string) {
+	ctx = context.WithoutCancel(ctx)
+	p, err := c.path(ctx, "uploads", source)
+	if err == nil {
+		err = c.api.call(ctx, request{method: http.MethodDelete, path: p}, nil)
+	}
+	if err != nil {
+		c.log.Warn().Err(err).Msg("Failed to delete a file after sending it")
+	}
+}
+
+func (c *client) sendUpload(ctx context.Context, chatID, source string, msg *wechat.OutgoingMedia) (*wechat.Sent, error) {
+	kind := mediaKind(msg)
 	body := map[string]any{"threadId": chatID, "kind": string(kind), "sourceId": source}
 	switch kind {
 	case wechat.KindImage:
@@ -127,17 +154,17 @@ func (c *client) SendMedia(ctx context.Context, chatID string, msg wechat.Outgoi
 			"source": map[string]string{"kind": "prepared", "preparationId": preparation},
 		}
 	}
-	if msg.ReplyTo != "" && kind != wechat.KindFile {
-		if body["quote"], err = c.quote(ctx, chatID, msg.ReplyTo); err != nil {
+	quoted := msg.ReplyTo != "" && kind != wechat.KindFile
+	if quoted {
+		quote, err := c.quote(ctx, chatID, msg.ReplyTo)
+		if err != nil {
 			return nil, err
 		}
+		body["quote"] = quote
 	}
-	sent, err := c.send(ctx, body, "media-jobs", mediaTimeout)
-	if err == nil {
-		// The daemon keeps uploads until they're released.
-		if p, err := c.path(ctx, "uploads", source); err == nil {
-			_ = c.api.call(ctx, request{method: http.MethodDelete, path: p}, nil)
-		}
+	sent, err := c.send(ctx, body, "media-jobs")
+	if sent != nil {
+		sent.Quoted = quoted
 	}
 	return sent, err
 }
@@ -199,8 +226,6 @@ func (c *client) upload(ctx context.Context, msg *wechat.OutgoingMedia) (string,
 }
 
 func (c *client) prepareSticker(ctx context.Context, source string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	var job sending
 	if err := c.post(ctx, &job, uuid.NewString(), map[string]string{"sourceId": source}, "sticker-preparations"); err != nil {
 		return "", err
@@ -223,12 +248,9 @@ func (c *client) prepareSticker(ctx context.Context, source string) (string, err
 	}
 }
 
-// send submits a message once and waits for WeChat to take it. Any error after
-// WeChat may have seen it wraps ErrUncertain.
-func (c *client) send(ctx context.Context, body map[string]any, jobs string, timeout time.Duration) (*wechat.Sent, error) {
-	// From here on, the person giving up can't undo it.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-	defer cancel()
+// send submits a message once and waits for WeChat to take it, until ctx runs
+// out. Any error after WeChat may have seen it wraps ErrUncertain.
+func (c *client) send(ctx context.Context, body map[string]any, jobs string) (*wechat.Sent, error) {
 	key := uuid.NewString()
 	var s sending
 	err := c.post(ctx, &s, key, body, "sends")
@@ -264,25 +286,35 @@ func (c *client) send(ctx context.Context, body map[string]any, jobs string, tim
 
 // lookup asks what became of a send whose answer got lost.
 func (c *client) lookup(ctx context.Context, key string, into *sending) error {
-	for try := 0; ; try++ {
+	// The daemon may still be busy with it, or be starting again, so one "no"
+	// proves nothing.
+	const enough = 4
+	missing := 0
+	for try := 0; try < 10; try++ {
+		if wait(ctx, time.Second) != nil {
+			break
+		}
 		err := c.get(ctx, into, url.Values{"key": {key}}, "sends", "by-idempotency-key")
 		if err == nil {
 			return nil
-		} else if isStatus(err, http.StatusNotFound) {
+		}
+		if !hasCode(err, "not_found") || c.get(ctx, nil, nil) != nil {
+			missing = 0
+		} else if missing++; missing == enough {
 			return errors.New("agent-wechat never got the message")
-		} else if try == 5 || wait(ctx, 2*time.Second) != nil {
-			return uncertain(err)
 		}
 	}
+	return uncertain("agent-wechat didn't answer")
 }
 
 // sent turns an accepted send into the message WeChat has.
 func (c *client) sent(ctx context.Context, s *sending, jobs string) (*wechat.Sent, error) {
 	id := s.ID
-	// The message is saved a moment after it's accepted.
-	for try := 0; try < 20 && (s.serverID() == "" || s.localID() == ""); try++ {
+	// WeChat's ID can come a moment after it's accepted. Without it, the
+	// message couldn't be told from a new one later.
+	for s.serverID() == "" {
 		if wait(ctx, pollInterval) != nil {
-			break
+			return nil, uncertain("it was accepted without an ID")
 		}
 		next := sending{}
 		if err := c.get(ctx, &next, nil, jobs, id); err == nil {
@@ -292,16 +324,9 @@ func (c *client) sent(ctx context.Context, s *sending, jobs string) (*wechat.Sen
 	out := &wechat.Sent{ID: s.serverID(), Time: time.Now()}
 	if local := s.localID(); local != "" {
 		var m nativeMessage
-		if err := c.get(ctx, &m, nil, "messages", local); err == nil {
-			out.ID = first(out.ID, m.publicID())
-			if !m.CreatedAt.IsZero() {
-				out.Time = m.CreatedAt
-			}
+		if err := c.get(ctx, &m, nil, "messages", local); err == nil && !m.CreatedAt.IsZero() {
+			out.Time = m.CreatedAt
 		}
-		out.ID = first(out.ID, localID+local)
-	}
-	if out.ID == "" {
-		return nil, uncertain("it was accepted without an ID")
 	}
 	return out, nil
 }

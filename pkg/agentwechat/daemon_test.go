@@ -58,7 +58,7 @@ func TestRealProgram(t *testing.T) {
 		"file":     {"kind": "file", "threadId": "a", "sourceId": upload},
 		"sticker":  {"kind": "sticker", "threadId": "a", "source": source, "quote": quote},
 	} {
-		if _, err = c.send(t.Context(), body, "sends", time.Second); !hasCode(err, "auth_required") {
+		if _, err = c.send(t.Context(), body, "sends"); !hasCode(err, "auth_required") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

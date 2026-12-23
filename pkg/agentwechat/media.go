@@ -68,41 +68,39 @@ func (c *client) Download(ctx context.Context, msg *wechat.Message) (*wechat.Fil
 			return nil, err
 		}
 	}
-	asset, err := c.available(ctx, ref)
+	asset, better, err := c.available(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	if asset == nil {
-		if asset, err = c.fetch(ctx, ref); err != nil {
+	if asset == nil || better {
+		fetched, err := c.fetch(ctx, ref)
+		if err == nil {
+			asset = fetched
+		} else if asset == nil {
 			return nil, err
 		}
 	}
 	return c.read(ctx, msg, asset)
 }
 
-// available returns the best copy the daemon already has, or nil.
-func (c *client) available(ctx context.Context, ref string) (*mediaAsset, error) {
+// available returns the best copy the daemon already has, or nil. better is
+// true if WeChat may still have a better one.
+func (c *client) available(ctx context.Context, ref string) (best *mediaAsset, better bool, err error) {
 	var page struct {
 		Items []*mediaAsset `json:"items"`
 	}
-	if err := c.get(ctx, &page, nil, "messages", ref, "media"); err != nil {
-		return nil, err
+	if err = c.get(ctx, &page, nil, "messages", ref, "media"); err != nil {
+		return nil, false, err
 	}
-	var best *mediaAsset
-	better := false
 	for _, a := range page.Items {
 		if a.State == "available" && a.rank() > 0 && (best == nil || a.rank() > best.rank()) {
 			best = a
 		}
 	}
-	// WeChat may still have a better copy than the one that's here.
 	for _, a := range page.Items {
 		better = better || (best != nil && a.State == "pending" && a.rank() > best.rank())
 	}
-	if better {
-		return nil, nil
-	}
-	return best, nil
+	return best, better, nil
 }
 
 // fetch downloads the file from WeChat.
@@ -136,7 +134,7 @@ func (c *client) fetch(ctx context.Context, ref string) (*mediaAsset, error) {
 		}
 		return asset, nil
 	}
-	asset, err := c.available(ctx, ref)
+	asset, _, err := c.available(ctx, ref)
 	if err == nil && asset == nil {
 		err = errors.New("agent-wechat downloaded the file but doesn't have it")
 	}

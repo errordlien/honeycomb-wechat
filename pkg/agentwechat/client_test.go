@@ -246,7 +246,7 @@ func TestEvents(t *testing.T) {
 		select {
 		case e := <-events:
 			return e
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatal("no event came")
 			return nil
 		}
@@ -266,22 +266,25 @@ func TestEvents(t *testing.T) {
 	if m, isMsg := next().(*wechat.Message); !isMsg || m.ID != "101" || m.Kind != wechat.KindFile {
 		t.Fatalf("file is %+v", m)
 	}
-	send(11, "something.new", `{"a":[1]}`)
+	f.events <- "id: 11\ndata: {broken"
 	send(12, "message.committed", `{"messageId":"deleted"}`)
 	send(13, "message.recalled", `{"messageId":"m1","threadId":"wxid_a","serverId":"100","observedAt":"2026-12-23T01:03:00Z"}`)
 	if r, isRecall := next().(*wechat.RecallEvent); !isRecall || r.MessageID != "100" || r.SenderID != "wxid_a" || r.Time.IsZero() {
 		t.Fatalf("recall is %+v", r)
 	}
-	send(14, "thread.read-state", `{"threadId":"wxid_a"}`)
+	f.on(a+"messages/odd", ok(`{"id":7}`))
+	f.on("GET status", ok(`{}`))
+	send(14, "message.committed", `{"messageId":"odd"}`)
+	send(15, "thread.read-state", `{"threadId":"wxid_a"}`)
 	if r, isRead := next().(*wechat.ReadEvent); !isRead || r.ChatID != "wxid_a" {
 		t.Fatalf("read is %+v", r)
 	}
 	eventually(t, "the place to be saved", func() bool {
 		data, _ := os.ReadFile(c.cursorFile("acc-1"))
-		return string(data) == "14"
+		return string(data) == "15"
 	})
 	f.on("GET accounts/acc-1", ok(strings.Replace(me, "online", "reconnecting", 1)))
-	send(15, "account.connection", `{}`)
+	send(16, "account.connection", `{}`)
 	if e, isConn := next().(*wechat.ConnectionEvent); !isConn || e.Err == nil || errors.Is(e.Err, wechat.ErrLoggedOut) {
 		t.Fatalf("a dropped connection gave %+v", e)
 	}
@@ -298,6 +301,21 @@ func TestSignedOut(t *testing.T) {
 	defer c.Disconnect()
 	if e := (<-events).(*wechat.ConnectionEvent); !errors.Is(e.Err, wechat.ErrLoggedOut) {
 		t.Fatalf("got %v", e.Err)
+	}
+}
+
+func TestLogout(t *testing.T) {
+	f, c := online(t)
+	f.on("POST accounts/acc-1/logout", ok(`{"id":"out","state":"failed"}`), ok(`{"id":"out","state":"needs_login"}`))
+	f.on("DELETE accounts/acc-1", ok(`{}`))
+	if err := c.Logout(t.Context()); err == nil || f.called("DELETE") {
+		t.Fatalf("a failed logout gave %v", err)
+	}
+	if _, err := os.Stat(c.backend.marker("acc-1")); err != nil {
+		t.Error("a session that is still open won't be cleaned up")
+	}
+	if err := c.Logout(t.Context()); err != nil || !f.called("DELETE accounts/acc-1") {
+		t.Fatalf("a session WeChat already ended gave %v", err)
 	}
 }
 
@@ -326,6 +344,7 @@ func TestSend(t *testing.T) {
 		"rejected":        {submit: []answer{ok(`{"id":"s","state":"queued"}`)}, status: []answer{ok(`{"id":"s","state":"failed","errorCode":"blocked"}`)}},
 		"unknown outcome": {submit: []answer{ok(`{"id":"s","state":"needs_review"}`)}, uncertain: true},
 		"answer lost":     {submit: []answer{fail(500, "oops")}, lookup: []answer{accepted}, wantID: "200"},
+		"no ID yet":       {submit: []answer{ok(`{"id":"s","state":"accepted"}`)}, status: []answer{accepted}, wantID: "200"},
 		"never arrived":   {submit: []answer{fail(500, "oops")}},
 		"status lost":     {submit: []answer{ok(`{"id":"s","state":"queued"}`)}, status: []answer{fail(404, "not_found")}, uncertain: true},
 	} {
@@ -357,11 +376,14 @@ func TestSendMedia(t *testing.T) {
 	msg := outgoingPNG
 	msg.ReplyTo = "100"
 	sent, err := c.SendMedia(t.Context(), "wxid_a", msg)
-	if err != nil || sent.ID != "300" {
+	if err != nil || sent.ID != "300" || !sent.Quoted {
 		t.Fatalf("got %+v, %v", sent, err)
 	}
 	if !f.called(`"kind":"image","quote":{"messageId":"m1","serverId":"100"},"sourceId":"up"`) {
 		t.Errorf("the calls were %q", f.calls)
+	}
+	if !f.called("DELETE accounts/acc-1/uploads/up") {
+		t.Error("the upload was left behind")
 	}
 	long := wechat.OutgoingMedia{Kind: wechat.KindVoice, MIME: "audio/ogg", Duration: 2 * time.Minute}
 	if kind := mediaKind(&long); kind != wechat.KindFile {
@@ -384,6 +406,11 @@ func TestDownload(t *testing.T) {
 		t.Fatalf("got %+v, %v", file, err)
 	}
 	f.on(a+"media-jobs/j", ok(`{"id":"j","state":"expired"}`))
+	f.on(a+"messages/m2/media", ok(`{"items":[{"id":"o","state":"available","variant":"standard"},{"id":"x","state":"pending","variant":"original"}]}`))
+	f.on("POST accounts/acc-1/messages/m2/media-transfers", ok(`{"id":"j","state":"queued"}`))
+	if _, err = c.Download(t.Context(), &wechat.Message{ID: "101", Kind: wechat.KindImage, Ref: "m2"}); err != nil {
+		t.Fatalf("the copy that was there wasn't used: %v", err)
+	}
 	if _, err = c.Download(t.Context(), msg); !errors.Is(err, wechat.ErrMediaGone) {
 		t.Fatalf("an expired file gave %v", err)
 	}

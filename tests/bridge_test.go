@@ -284,6 +284,22 @@ func TestBridge(t *testing.T) {
 		e.call(t, "image wxid_Alice b.png 9 bytes reply=11")
 	})
 
+	t.Run("a group whose members haven't loaded keeps the ones it has", func(t *testing.T) {
+		room := e.room(t, "@wechat_wxid__bob:test.local")
+		fake.AddGroup(&wechat.Group{ID: groupID, Name: "Late lunch"})
+		fake.Emit(&wechat.GroupEvent{GroupID: groupID})
+		e.eventually(t, "the new name", func() bool {
+			var name event.RoomNameEventContent
+			return user.StateEvent(t.Context(), room, event.StateRoomName, "", &name) == nil && name.Name == "Late lunch"
+		})
+		time.Sleep(500 * time.Millisecond)
+		members, err := user.JoinedMembers(t.Context(), room)
+		must(t, err)
+		if _, ok := members.Joined["@wechat_wxid__bob:test.local"]; !ok {
+			t.Error("Bob was taken out")
+		}
+	})
+
 	t.Run("adverts from official accounts stay out", func(t *testing.T) {
 		before := len(e.joined(t))
 		fake.Emit(&wechat.Message{ID: "40", ChatID: "gh_shop", SenderID: "gh_shop", Time: time.Now(), Kind: wechat.KindText, Text: "sale"})

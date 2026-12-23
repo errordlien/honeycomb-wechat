@@ -225,7 +225,7 @@ type OutgoingMedia struct {
 	Duration time.Duration
 	Width    int
 	Height   int
-	// ReplyTo is only possible for pictures, videos and voice messages.
+	// ReplyTo is left out for kinds that can't quote. Sent.Quoted tells.
 	ReplyTo string
 }
 
@@ -233,6 +233,8 @@ type OutgoingMedia struct {
 type Sent struct {
 	ID   string
 	Time time.Time
+	// Quoted is true if a file went out with its ReplyTo.
+	Quoted bool
 }
 
 // Event is one of the *Event types below, or *Message.

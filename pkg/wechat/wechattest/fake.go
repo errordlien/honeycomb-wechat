@@ -199,10 +199,15 @@ func (f *Fake) SendText(_ context.Context, chatID string, msg wechat.OutgoingTex
 
 func (f *Fake) SendMedia(_ context.Context, chatID string, msg wechat.OutgoingMedia) (*wechat.Sent, error) {
 	call := fmt.Sprintf("%s %s %s %d bytes", msg.Kind, chatID, msg.FileName, len(msg.Data))
-	if msg.ReplyTo != "" {
+	quoted := msg.ReplyTo != "" && msg.Kind != wechat.KindFile
+	if quoted {
 		call += " reply=" + msg.ReplyTo
 	}
-	return f.send(call, nil)
+	sent, err := f.send(call, nil)
+	if sent != nil {
+		sent.Quoted = quoted
+	}
+	return sent, err
 }
 
 func (f *Fake) Recall(_ context.Context, chatID, messageID string) error {

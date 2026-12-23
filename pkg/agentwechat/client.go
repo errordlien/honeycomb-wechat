@@ -148,8 +148,9 @@ func (c *client) Logout(ctx context.Context) error {
 		return err
 	}
 	c.Disconnect()
-	if err = c.backend.signOut(ctx, account); err != nil && !hasCode(err, "auth_required") {
-		return err
+	if err = c.backend.signOut(ctx, account); err != nil {
+		// Nobody can ask again once the login is gone, so the next start does.
+		return errors.Join(err, c.backend.mark(account))
 	}
 	c.backend.remove(ctx, account)
 	c.setAccount("")
@@ -172,6 +173,8 @@ type session struct {
 	reported       *string
 	signedOutSince time.Time
 	connectAsked   time.Time
+	// cleaned is true once older logins of the account have been dealt with.
+	cleaned bool
 }
 
 func (s *session) run(ctx context.Context) {
@@ -222,17 +225,14 @@ func (s *session) follow(ctx context.Context) error {
 		s.setAccount(info.ID)
 		s.loadCursor()
 	}
-	if info.Authenticated {
-		for _, old := range others {
-			s.log.Info().Str("account", old.ID).Msg("Removing an older login of the same WeChat account")
-			if old.Authenticated {
-				if err = s.backend.signOut(ctx, old.ID); err != nil {
-					s.log.Warn().Err(err).Msg("Failed to sign out an older login")
-					continue
-				}
+	if info.Authenticated && len(others) > 0 && !s.cleaned {
+		s.cleaned = true
+		go func() {
+			for _, old := range others {
+				s.log.Info().Str("account", old.ID).Msg("Removing an older login of the same WeChat account")
+				s.backend.discard(old.ID)
 			}
-			s.backend.remove(ctx, old.ID)
-		}
+		}()
 	}
 	if s.cursor == "" {
 		cursor, err := s.api.newestCursor(ctx, s.account)
@@ -372,11 +372,11 @@ func (s *session) handle(ctx context.Context, evt *event) error {
 			}
 			return nil
 		}
-		var answer *apiError
-		if !errors.As(err, &answer) {
-			return err
-		}
 		if refused(err) || try == maxEventTries {
+			// If the daemon is gone, it's not the event's fault.
+			if down := s.api.get(ctx, "/v1/status", nil, nil); down != nil {
+				return down
+			}
 			s.log.Warn().Err(err).Str("kind", evt.Kind).Msg("Skipping a WeChat event")
 			return nil
 		}
@@ -431,7 +431,7 @@ func (s *session) convertEvent(ctx context.Context, evt *event) (wechat.Event, e
 		}
 		return msg, nil
 	case "message.recalled":
-		return s.recalled(ctx, &data), nil
+		return s.recalled(ctx, &data)
 	case "thread.read-state":
 		return s.readState(ctx, first(data.ThreadID, data.ID))
 	case "group.updated":
@@ -454,21 +454,22 @@ func (s *session) convertEvent(ctx context.Context, evt *event) (wechat.Event, e
 	return nil, nil
 }
 
-func (s *session) recalled(ctx context.Context, data *eventData) wechat.Event {
+func (s *session) recalled(ctx context.Context, data *eventData) (wechat.Event, error) {
 	out := &wechat.RecallEvent{ChatID: data.ThreadID, MessageID: data.ServerID, Time: data.RecalledAt}
 	if out.Time.IsZero() {
 		out.Time = data.ObservedAt
 	}
 	if data.MessageID != "" {
 		var msg nativeMessage
-		if err := s.get(ctx, &msg, nil, "messages", data.MessageID); err == nil {
-			out.SenderID = s.sender(&msg)
+		err := s.get(ctx, &msg, nil, "messages", data.MessageID)
+		if err != nil && !refused(err) {
+			return nil, err
+		}
+		if out.SenderID = msg.SenderID; msg.Direction == "outgoing" {
+			out.SenderID = s.id
 		}
 	}
-	if out.SenderID == "" {
-		out.SenderID = systemSender(out.ChatID)
-	}
-	return out
+	return out, nil
 }
 
 type thread struct {

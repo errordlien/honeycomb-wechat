@@ -239,7 +239,7 @@ func (a *api) stream(ctx context.Context, account, after string, handle func(*ev
 	lines := bufio.NewScanner(resp.Body)
 	lines.Buffer(nil, maxJSON)
 	var data []byte
-	var kind string
+	var kind, id string
 	for lines.Scan() {
 		line := lines.Text()
 		field, value, _ := strings.Cut(line, ":")
@@ -250,6 +250,8 @@ func (a *api) stream(ctx context.Context, account, after string, handle func(*ev
 				data = append(data, '\n')
 			}
 			data = append(data, value...)
+		case field == "id":
+			id = value
 		case field == "event":
 			kind = value
 		case line == "" && data != nil:
@@ -262,8 +264,10 @@ func (a *api) stream(ctx context.Context, account, after string, handle func(*ev
 			}
 			evt := new(event)
 			if err = json.Unmarshal(data, evt); err != nil {
-				return fmt.Errorf("agent-wechat sent an unreadable event: %w", err)
-			} else if err = handle(evt); err != nil {
+				// It would be just as unreadable the next time, so go past it.
+				evt = &event{Cursor: id, Kind: "unreadable", Data: json.RawMessage("{}")}
+			}
+			if err = handle(evt); err != nil {
 				return err
 			}
 			data, kind = nil, ""

@@ -127,6 +127,10 @@ func (c *client) convert(m *nativeMessage) *wechat.Message {
 	if m.Recall != nil || m.Type == typeSystemRecall || m.ThreadID == "" {
 		return nil
 	}
+	if m.Direction == "outgoing" && strings.HasPrefix(m.publicID(), localID) {
+		// Still being sent, by the bridge itself.
+		return nil
+	}
 	out := &wechat.Message{
 		ID:       m.publicID(),
 		ChatID:   m.ThreadID,

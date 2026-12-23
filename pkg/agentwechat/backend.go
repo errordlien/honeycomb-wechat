@@ -178,13 +178,20 @@ func (b *Backend) find(ctx context.Context, wechatID string) (current *accountIn
 	return current, others, nil
 }
 
-// signOut ends a session on WeChat's side.
+// signOut ends a session on WeChat's side. One that WeChat has already ended
+// counts too.
 func (b *Backend) signOut(ctx context.Context, account string) error {
+	ctx, cancel := context.WithTimeout(ctx, signOutTimeout)
+	defer cancel()
 	var op operation
-	if err := b.api.post(ctx, path("accounts", account, "logout"), uuid.NewString(), struct{}{}, &op); err != nil {
-		return err
+	err := b.api.post(ctx, path("accounts", account, "logout"), uuid.NewString(), struct{}{}, &op)
+	if err == nil {
+		err = b.finish(ctx, account, &op)
 	}
-	return b.finish(ctx, account, &op)
+	if op.State == "needs_login" || hasCode(err, "auth_required") {
+		return nil
+	}
+	return err
 }
 
 // finish waits for an operation to succeed.
