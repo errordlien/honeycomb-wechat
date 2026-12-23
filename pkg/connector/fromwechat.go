@@ -13,6 +13,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 
 	"github.com/errordlien/honeycomb-wechat/pkg/wechat"
 )
@@ -49,13 +50,16 @@ func (c *Client) convert(ctx context.Context, portal *bridgev2.Portal, intent br
 	default:
 		content = unsupported(msg)
 	}
+	if msg.MentionsMe {
+		content.Mentions = &event.Mentions{UserIDs: []id.UserID{c.login.UserMXID}}
+	}
 	out := &bridgev2.ConvertedMessage{
 		Parts: []*bridgev2.ConvertedMessagePart{{Type: kind, Content: content}},
 	}
 	if msg.ReplyTo != "" {
-		id := networkid.MessageID(msg.ReplyTo)
-		out.ReplyTo = &networkid.MessageOptionalPartID{MessageID: id}
-		if !c.knowsMessage(ctx, id) {
+		target := networkid.MessageID(msg.ReplyTo)
+		out.ReplyTo = &networkid.MessageOptionalPartID{MessageID: target}
+		if !c.knowsMessage(ctx, target) {
 			quoteInline(content, msg.QuotedText)
 		}
 	}
@@ -156,6 +160,10 @@ func (c *Client) convertMedia(ctx context.Context, portal *bridgev2.Portal, inte
 	if err != nil {
 		return nil, fmt.Errorf("failed to download: %w", err)
 	}
+	duration := msg.Duration
+	if file.Duration > 0 {
+		duration = file.Duration
+	}
 	name := msg.FileName
 	if name == "" {
 		name = string(msg.Kind)
@@ -170,7 +178,7 @@ func (c *Client) convertMedia(ctx context.Context, portal *bridgev2.Portal, inte
 			Size:     len(file.Data),
 			Width:    file.Width,
 			Height:   file.Height,
-			Duration: int(msg.Duration.Milliseconds()),
+			Duration: int(duration.Milliseconds()),
 		},
 	}
 	switch msg.Kind {
@@ -181,7 +189,7 @@ func (c *Client) convertMedia(ctx context.Context, portal *bridgev2.Portal, inte
 	case wechat.KindVoice:
 		content.MsgType = event.MsgAudio
 		content.MSC3245Voice = &event.MSC3245Voice{}
-		content.MSC1767Audio = &event.MSC1767Audio{Duration: int(msg.Duration.Milliseconds())}
+		content.MSC1767Audio = &event.MSC1767Audio{Duration: int(duration.Milliseconds())}
 	default:
 		content.MsgType = event.MsgFile
 	}

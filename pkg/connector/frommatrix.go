@@ -56,14 +56,15 @@ var roomFeatures = &event.RoomFeatures{
 		event.CapMsgGIF:     anyFile("image/gif", "video/mp4"),
 		event.CapMsgSticker: anyFile("image/png", "image/gif", "image/webp", "image/jpeg"),
 	},
-	// WeChat can only quote from a text message, so a file sent as a reply
-	// arrives without its quote.
+	// A plain file sent as a reply arrives without its quote.
 	Reply:        event.CapLevelPartialSupport,
 	Edit:         event.CapLevelRejected,
 	Reaction:     event.CapLevelRejected,
 	Delete:       event.CapLevelFullySupported,
 	DeleteMaxAge: &jsontime.Seconds{Duration: recallWindow},
 	ReadReceipts: true,
+
+	TypingNotifications: true,
 }
 
 func (c *Client) GetCapabilities(context.Context, *bridgev2.Portal) *event.RoomFeatures {
@@ -75,7 +76,7 @@ func (c *Client) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMe
 	if msg.ReplyTo != nil {
 		replyTo = string(msg.ReplyTo.ID)
 	}
-	text := wechat.OutgoingText{Text: msg.Content.Body, ReplyTo: replyTo}
+	text := wechat.OutgoingText{Text: msg.Content.Body, ReplyTo: replyTo, Mentions: c.mentions(msg.Content)}
 	switch msg.Content.MsgType {
 	case event.MsgText, event.MsgNotice:
 	case event.MsgEmote:
@@ -93,6 +94,19 @@ func (c *Client) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMe
 		return nil, sendError(err)
 	}
 	return &bridgev2.MatrixMessageResponse{DB: c.sentMessage(sent)}, nil
+}
+
+// mentions returns the WeChat IDs of the people a message names.
+func (c *Client) mentions(content *event.MessageEventContent) (ids []string) {
+	if content.Mentions == nil {
+		return nil
+	}
+	for _, mxid := range content.Mentions.UserIDs {
+		if ghost, ok := c.connector.Bridge.Matrix.ParseGhostMXID(mxid); ok {
+			ids = append(ids, string(ghost))
+		}
+	}
+	return ids
 }
 
 func (c *Client) sentMessage(sent *wechat.Sent) *database.Message {
@@ -122,6 +136,9 @@ func (c *Client) sendMedia(ctx context.Context, msg *bridgev2.MatrixMessage, rep
 		out.MIME = info.MimeType
 		out.Duration = time.Duration(info.Duration) * time.Millisecond
 		out.Width, out.Height = info.Width, info.Height
+	}
+	if out.Kind != wechat.KindFile {
+		out.ReplyTo, replyTo = replyTo, ""
 	}
 	chatID := string(msg.Portal.ID)
 	sent, err := c.wechat.SendMedia(ctx, chatID, out)
@@ -215,4 +232,8 @@ func (c *Client) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.Ma
 
 func (c *Client) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
 	return c.wechat.MarkRead(ctx, string(msg.Portal.ID), msg.ReadUpTo)
+}
+
+func (c *Client) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
+	return c.wechat.Typing(ctx, string(msg.Portal.ID), msg.IsTyping)
 }

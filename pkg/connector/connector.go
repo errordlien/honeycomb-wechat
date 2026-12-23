@@ -11,6 +11,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
+	"github.com/errordlien/honeycomb-wechat/pkg/agentwechat"
 	"github.com/errordlien/honeycomb-wechat/pkg/wechat"
 )
 
@@ -18,16 +19,39 @@ const loginFlowQR = "qr"
 
 // Connector links bridgev2 to a WeChat backend.
 type Connector struct {
-	Bridge  *bridgev2.Bridge
-	Config  Config
+	Bridge *bridgev2.Bridge
+	Config Config
+	// Backend is started by Start unless it's already set, as tests do.
 	Backend wechat.Backend
+
+	stop func()
 }
 
-var _ bridgev2.NetworkConnector = (*Connector)(nil)
+var (
+	_ bridgev2.NetworkConnector = (*Connector)(nil)
+	_ bridgev2.StoppableNetwork = (*Connector)(nil)
+)
 
 func (c *Connector) Init(bridge *bridgev2.Bridge) { c.Bridge = bridge }
 
-func (c *Connector) Start(context.Context) error { return nil }
+func (c *Connector) Start(ctx context.Context) error {
+	if c.Backend != nil {
+		return nil
+	}
+	log := c.Bridge.Log.With().Str("component", "agent-wechat").Logger()
+	backend, err := agentwechat.Start(ctx, log, c.Config.AgentWeChat)
+	if err != nil {
+		return err
+	}
+	c.Backend, c.stop = backend, backend.Stop
+	return nil
+}
+
+func (c *Connector) Stop() {
+	if c.stop != nil {
+		c.stop()
+	}
+}
 
 func (c *Connector) GetName() bridgev2.BridgeName {
 	return bridgev2.BridgeName{

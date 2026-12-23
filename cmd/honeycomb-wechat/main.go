@@ -5,7 +5,6 @@ import (
 	"maunium.net/go/mautrix/bridgev2/matrix/mxmain"
 
 	"github.com/errordlien/honeycomb-wechat/pkg/connector"
-	"github.com/errordlien/honeycomb-wechat/pkg/wechat"
 )
 
 // Filled in at build time with -ldflags -X.
@@ -21,7 +20,7 @@ func main() {
 		Description: "A Matrix-WeChat puppeting bridge.",
 		URL:         "https://github.com/errordlien/honeycomb-wechat",
 		Version:     "0.0.1",
-		Connector:   &connector.Connector{Backend: wechat.Unavailable{}},
+		Connector:   &connector.Connector{},
 	}
 	m.InitVersion(Tag, Commit, BuildTime)
 	m.Run()

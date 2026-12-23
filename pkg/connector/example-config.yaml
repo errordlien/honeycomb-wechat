@@ -5,3 +5,14 @@ official_accounts: false
 # How many of your most recent chats get a room as soon as you connect. The
 # others get one when their next message arrives.
 initial_chats: 20
+
+# The program that logs in to WeChat. The bridge starts and stops it.
+agent_wechat:
+  binary: wx
+  # Where the WeChat sessions are kept. Anyone who can read this folder can use
+  # them, so keep it private and don't share backups of it.
+  data_dir: ./wechat
+  # Only for the bridge. This must stay a loopback address.
+  listen: 127.0.0.1:6174
+  # What WeChat on your phone calls this login.
+  computer_name: Honeycomb
